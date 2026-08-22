@@ -1,0 +1,46 @@
+/* Prepended as the first flex child inside the (already display:flex) chat
+   link, so it sits inline before the title instead of overlapping it. */
+.cgpt-bulk-checkbox-wrapper {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-right: 8px;
+}
+
+.cgpt-bulk-checkbox {
+  width: 16px;
+  height: 16px;
+  cursor: pointer;
+  accent-color: #ef4444;
+}
+
+/* Marks a deleted row as hidden without removing it from the DOM, so
+   React's own tree never diverges from what's actually on the page. */
+.cgpt-bulk-hidden {
+  display: none !important;
+}
+
+/* Sits in the "Chats" section header's trailing slot, shown only while the
+   selection is non-empty. */
+#cgpt-bulk-delete-header-btn {
+  display: none;
+  align-items: center;
+  padding: 3px 10px;
+  border: none;
+  border-radius: 9999px;
+  background: #ef4444;
+  color: #fff;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#cgpt-bulk-delete-header-btn:hover {
+  background: #dc2626;
+}
+
+#cgpt-bulk-delete-header-btn.cgpt-bulk-visible {
+  display: inline-flex;
+}
