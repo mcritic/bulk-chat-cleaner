@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Bulk Chat Cleaner",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Select multiple chats with checkboxes and delete them in one go. Currently supports ChatGPT.",
   "icons": {
     "16": "icons/icon16.png",

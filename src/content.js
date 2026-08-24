@@ -10,6 +10,7 @@ const CONFIG = {
   CHATS_HEADER_TEXT: "Chats",
   SESSION_ENDPOINT: "https://chatgpt.com/api/auth/session",
   CONVERSATION_ENDPOINT: (id) => `https://chatgpt.com/backend-api/conversation/${id}`,
+  NEW_CHAT_BUTTON_SELECTOR: 'a[data-testid="create-new-chat-button"]',
   PROCESSED_ATTR: "data-cgpt-bulk-processed",
   SCAN_DEBOUNCE_MS: 250,
 };
@@ -44,6 +45,35 @@ function removeAllElementsForConversation(id) {
     const container = link.closest("li") || link.parentElement;
     container.classList.add("cgpt-bulk-hidden");
   });
+}
+
+/**
+ * True when the deleted id is the conversation currently open in the main
+ * pane, i.e. its message list is still on screen even though the sidebar
+ * entry is now hidden.
+ */
+function isViewingConversation(id) {
+  return extractConversationId(location.pathname) === id;
+}
+
+/**
+ * Mirrors what ChatGPT's own "Delete" does when you delete the chat you're
+ * currently viewing: it doesn't reload the page, it clicks its own "New
+ * chat" sidebar link, which is a plain in-app navigation to "/" (confirmed
+ * by watching its network calls — a DELETE, then the same home-screen
+ * fetches a manual "New chat" click triggers, no document reload). Driving
+ * that same element keeps us on the exact same code path ChatGPT itself
+ * uses, instead of guessing at its router internals with history.pushState
+ * or a hard location.assign, either of which risks leaving its client-side
+ * state out of sync with the URL.
+ */
+function navigateAwayFromDeletedChat() {
+  const newChatLink = document.querySelector(CONFIG.NEW_CHAT_BUTTON_SELECTOR);
+  if (newChatLink) {
+    newChatLink.click();
+  } else {
+    location.assign("/");
+  }
 }
 
 /**
@@ -512,10 +542,12 @@ async function main() {
         // placeholder id to the real one since then (see SelectionStore).
         const id = extractConversationId(entry.link.getAttribute("href"));
         if (!id) throw new Error("Could not resolve conversation id");
+        const viewingDeletedChat = isViewingConversation(id);
         await deletionService.deleteOne(id);
         modal.markDeleted(index);
         removeAllElementsForConversation(id);
         selectionStore.delete(entry.link);
+        if (viewingDeletedChat) navigateAwayFromDeletedChat();
         deleted += 1;
       } catch (err) {
         modal.markFailed(index);
