@@ -77,6 +77,21 @@ function navigateAwayFromDeletedChat() {
 }
 
 /**
+ * Chrome doesn't re-inject content scripts into already-open tabs when the
+ * extension is reloaded or updated: the old copy keeps running, orphaned,
+ * with chrome.runtime.id gone and parts of the UI quietly broken. Checking
+ * this lets that orphaned copy tell the user to reload instead of failing
+ * silently.
+ */
+function isExtensionContextValid() {
+  try {
+    return Boolean(chrome.runtime && chrome.runtime.id);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * The "Chats" section header is an h2 wrapped in the section's collapse
  * toggle button, itself the first child of a row that also holds a trailing
  * "see more" link. We piggyback on that trailing slot for the delete button
@@ -276,10 +291,42 @@ class SidebarInjector {
  */
 class HeaderDeleteButton {
   constructor(onClick) {
+    this._stale = false;
     this._el = document.createElement("button");
     this._el.id = "cgpt-bulk-delete-header-btn";
     this._el.type = "button";
-    this._el.addEventListener("click", onClick);
+    this._el.addEventListener("click", () => {
+      if (this._stale || !isExtensionContextValid()) {
+        location.reload();
+        return;
+      }
+      onClick();
+    });
+  }
+
+  /**
+   * Turns the button into a permanent "Reload page" prompt. Styled inline
+   * rather than via content.css, since Chrome may already have pulled the
+   * old extension's stylesheet out of the page by the time we get here.
+   */
+  markStale() {
+    if (this._stale) return;
+    this._stale = true;
+    this._el.textContent = "Reload page";
+    this._el.title = "Bulk Chat Cleaner was updated or reloaded. Reload this page to keep using it.";
+    Object.assign(this._el.style, {
+      display: "inline-flex",
+      alignItems: "center",
+      padding: "3px 10px",
+      border: "none",
+      borderRadius: "9999px",
+      background: "#f59e0b",
+      color: "#fff",
+      fontSize: "12px",
+      fontWeight: "600",
+      whiteSpace: "nowrap",
+      cursor: "pointer",
+    });
   }
 
   ensureMounted() {
@@ -289,6 +336,7 @@ class HeaderDeleteButton {
   }
 
   update(entries) {
+    if (this._stale) return;
     if (entries.length === 0) {
       this._el.classList.remove("cgpt-bulk-visible");
       return;
@@ -569,7 +617,10 @@ async function main() {
     }
   }
 
-  new SidebarInjector(selectionStore, () => headerButton.ensureMounted()).start();
+  new SidebarInjector(selectionStore, () => {
+    headerButton.ensureMounted();
+    if (!isExtensionContextValid()) headerButton.markStale();
+  }).start();
 }
 
 main();
