@@ -7,12 +7,26 @@
  */
 const CONFIG = {
   CHAT_LINK_SELECTOR: 'a[href^="/c/"]',
-  CHATS_HEADER_TEXT: "Chats",
+  // ChatGPT renamed the section from "Chats" to "Recents"; match either so
+  // an A/B rollout or a rename back doesn't break us again.
+  CHATS_HEADER_TEXTS: ["Chats", "Recents"],
+  // Old sidebar: an <h2> inside the toggle. Current one: a toggle button
+  // marked with this data attribute, title in a child span.
+  CHATS_HEADER_SELECTOR: "h2, button[data-app-action-sidebar-section-toggle]",
   SESSION_ENDPOINT: "https://chatgpt.com/api/auth/session",
   CONVERSATION_ENDPOINT: (id) => `https://chatgpt.com/backend-api/conversation/${id}`,
   NEW_CHAT_BUTTON_SELECTOR: 'a[data-testid="create-new-chat-button"]',
   PROCESSED_ATTR: "data-cgpt-bulk-processed",
+  // Whole sidebar row. Was an <li>; now a div marked with this attribute.
+  CHAT_ROW_SELECTOR: "li, [data-sidebar-cycle-item]",
   SCAN_DEBOUNCE_MS: 250,
+  // Minimum gap between starting consecutive deletes. Also spaces out their
+  // completions, so the progress list strikes through one by one instead
+  // of in a blink.
+  MIN_STEP_MS: 250,
+  // Deletes in flight at once. Each one takes several seconds server-side;
+  // kept low so a bulk run doesn't look like a burst to rate limiting.
+  DELETE_CONCURRENCY: 4,
 };
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -42,7 +56,7 @@ function extractConversationId(href) {
 function removeAllElementsForConversation(id) {
   document.querySelectorAll(CONFIG.CHAT_LINK_SELECTOR).forEach((link) => {
     if (extractConversationId(link.getAttribute("href")) !== id) return;
-    const container = link.closest("li") || link.parentElement;
+    const container = link.closest(CONFIG.CHAT_ROW_SELECTOR) || link.parentElement;
     container.classList.add("cgpt-bulk-hidden");
   });
 }
@@ -92,17 +106,22 @@ function isExtensionContextValid() {
 }
 
 /**
- * The "Chats" section header is an h2 wrapped in the section's collapse
- * toggle button, itself the first child of a row that also holds a trailing
- * "see more" link. We piggyback on that trailing slot for the delete button
- * instead of a class selector, since utility class names churn far more
- * often than this structural relationship does.
+ * The chat list's section header (titled "Chats" or "Recents") is a collapse
+ * toggle sitting, possibly via single-child wrappers, as the first child of a
+ * row that also holds a trailing slot for the section's own controls. We
+ * piggyback on that trailing slot for the delete button instead of a class
+ * selector, since utility class names churn far more often than this
+ * structural relationship does.
  */
 function findChatsHeaderTrailingContainer() {
-  const headers = document.querySelectorAll("h2");
+  const headers = document.querySelectorAll(CONFIG.CHATS_HEADER_SELECTOR);
   for (const h of headers) {
-    if (h.textContent.trim() !== CONFIG.CHATS_HEADER_TEXT) continue;
-    const row = h.parentElement && h.parentElement.parentElement;
+    if (!CONFIG.CHATS_HEADER_TEXTS.includes(h.textContent.trim())) continue;
+    let node = h.closest("button") || h;
+    while (node.parentElement && node.parentElement.children.length === 1) {
+      node = node.parentElement;
+    }
+    const row = node.parentElement;
     const trailing = row && row.children[1];
     if (trailing) return trailing;
   }
@@ -142,10 +161,22 @@ class SettingsStore {
 class AuthTokenProvider {
   constructor() {
     this._token = null;
+    this._pending = null;
   }
 
+  // Deletes run concurrently, so several callers can ask at once; share one
+  // in-flight session request instead of each firing their own.
   async getToken(forceRefresh = false) {
     if (this._token && !forceRefresh) return this._token;
+    if (!this._pending) {
+      this._pending = this._fetchToken().finally(() => {
+        this._pending = null;
+      });
+    }
+    return this._pending;
+  }
+
+  async _fetchToken() {
     const res = await fetch(CONFIG.SESSION_ENDPOINT, { credentials: "include" });
     if (!res.ok) throw new Error(`Failed to load session (HTTP ${res.status})`);
     const data = await res.json();
@@ -241,7 +272,7 @@ class SidebarInjector {
   _scan() {
     const links = document.querySelectorAll(CONFIG.CHAT_LINK_SELECTOR);
     for (const link of links) {
-      const container = link.closest("li") || link.parentElement;
+      const container = link.closest(CONFIG.CHAT_ROW_SELECTOR) || link.parentElement;
       if (!container || container.hasAttribute(CONFIG.PROCESSED_ATTR)) continue;
       this._inject(link, container);
     }
@@ -404,7 +435,9 @@ class ConfirmDeleteModal {
     this._busy = true;
     this._status.textContent = message;
     this._confirmBtn.disabled = true;
-    this._cancelBtn.disabled = false;
+    // Deletes already in flight keep reporting progress after Stop; don't
+    // re-enable the button they already used up.
+    this._cancelBtn.disabled = this._aborted;
     this._cancelBtn.textContent = "Stop";
   }
 
@@ -579,11 +612,14 @@ async function main() {
   async function handleConfirm(entries) {
     let deleted = 0;
     const failed = [];
+    const inFlight = new Set();
 
-    for (let index = 0; index < entries.length; index++) {
-      const entry = entries[index];
-      if (modal.aborted) break;
-      modal.setBusy(`Deleting ${deleted + failed.length + 1} of ${entries.length}...`);
+    const updateStatus = () => {
+      const done = deleted + failed.length;
+      modal.setBusy(`Deleted ${done} of ${entries.length}...`);
+    };
+
+    const deleteEntry = async (entry, index) => {
       try {
         // Resolved now, not at selection time: this is the same anchor node
         // the checkbox was attached to, but its href may have moved from a
@@ -601,8 +637,30 @@ async function main() {
         modal.markFailed(index);
         failed.push(entry.title);
       }
-      await sleep(settingsStore.deleteThrottleMs);
+      updateStatus();
+    };
+
+    // A single delete takes seconds server-side, so running them one by one
+    // made even a handful of chats crawl. Instead, launch them staggered by
+    // MIN_STEP_MS (or the user's throttle, if larger) with a cap on how many
+    // are in flight: completions arrive spaced out the same way, so the list
+    // still strikes through one by one rather than in bursts.
+    updateStatus();
+    for (let index = 0; index < entries.length; index++) {
+      if (modal.aborted) break;
+      while (inFlight.size >= CONFIG.DELETE_CONCURRENCY) {
+        await Promise.race(inFlight);
+      }
+      if (modal.aborted) break;
+      const task = deleteEntry(entries[index], index).finally(() => inFlight.delete(task));
+      inFlight.add(task);
+      if (index < entries.length - 1) {
+        await sleep(Math.max(settingsStore.deleteThrottleMs, CONFIG.MIN_STEP_MS));
+      }
     }
+    // Stop can't cancel requests already sent; let them land so the list
+    // and summary reflect what actually happened.
+    await Promise.all(inFlight);
 
     const stopped = modal.aborted && deleted + failed.length < entries.length;
     const summary = stopped

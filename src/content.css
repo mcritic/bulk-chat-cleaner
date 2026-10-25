@@ -7,7 +7,10 @@
   margin-right: 8px;
 }
 
+/* ChatGPT's own reset sets appearance:none (and border:0) on inputs, which
+   leaves a native checkbox in the DOM but drawing nothing at all. */
 .cgpt-bulk-checkbox {
+  appearance: auto !important;
   width: 16px;
   height: 16px;
   cursor: pointer;
@@ -20,7 +23,7 @@
   display: none !important;
 }
 
-/* Sits in the "Chats" section header's trailing slot, shown only while the
+/* Sits in the chat list section header ("Chats"/"Recents")'s trailing slot, shown only while the
    selection is non-empty. */
 #cgpt-bulk-delete-header-btn {
   display: none;
