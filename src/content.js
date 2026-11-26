@@ -15,7 +15,10 @@ const CONFIG = {
   CHATS_HEADER_SELECTOR: "h2, button[data-app-action-sidebar-section-toggle]",
   SESSION_ENDPOINT: "https://chatgpt.com/api/auth/session",
   CONVERSATION_ENDPOINT: (id) => `https://chatgpt.com/backend-api/conversation/${id}`,
-  NEW_CHAT_BUTTON_SELECTOR: 'a[data-testid="create-new-chat-button"]',
+  // Tried in order. The last one is the generic in-app link to the home
+  // screen, as a fallback in case the test id goes away; any of them is still
+  // an SPA navigation, unlike the hard location.assign last resort.
+  NEW_CHAT_BUTTON_SELECTORS: ['a[data-testid="create-new-chat-button"]', 'nav a[href="/"]', 'a[href="/"]'],
   PROCESSED_ATTR: "data-cgpt-bulk-processed",
   // Whole sidebar row. Was an <li>; now a div marked with this attribute.
   CHAT_ROW_SELECTOR: "li, [data-sidebar-cycle-item]",
@@ -82,12 +85,14 @@ function isViewingConversation(id) {
  * state out of sync with the URL.
  */
 function navigateAwayFromDeletedChat() {
-  const newChatLink = document.querySelector(CONFIG.NEW_CHAT_BUTTON_SELECTOR);
-  if (newChatLink) {
-    newChatLink.click();
-  } else {
-    location.assign("/");
+  for (const selector of CONFIG.NEW_CHAT_BUTTON_SELECTORS) {
+    const newChatLink = document.querySelector(selector);
+    if (newChatLink) {
+      newChatLink.click();
+      return;
+    }
   }
+  location.assign("/");
 }
 
 /**
@@ -613,6 +618,10 @@ async function main() {
     let deleted = 0;
     const failed = [];
     const inFlight = new Set();
+    // Navigating away is deferred until every delete has landed: doing it
+    // mid-run re-renders the sidebar under the remaining deletes, and if it
+    // falls back to a hard navigation it reloads the page and kills them.
+    let deletedViewedId = null;
 
     const updateStatus = () => {
       const done = deleted + failed.length;
@@ -631,7 +640,7 @@ async function main() {
         modal.markDeleted(index);
         removeAllElementsForConversation(id);
         selectionStore.delete(entry.link);
-        if (viewingDeletedChat) navigateAwayFromDeletedChat();
+        if (viewingDeletedChat) deletedViewedId = id;
         deleted += 1;
       } catch (err) {
         modal.markFailed(index);
@@ -661,6 +670,9 @@ async function main() {
     // Stop can't cancel requests already sent; let them land so the list
     // and summary reflect what actually happened.
     await Promise.all(inFlight);
+
+    // Only if still there: the user may have clicked elsewhere meanwhile.
+    if (deletedViewedId && isViewingConversation(deletedViewedId)) navigateAwayFromDeletedChat();
 
     const stopped = modal.aborted && deleted + failed.length < entries.length;
     const summary = stopped
